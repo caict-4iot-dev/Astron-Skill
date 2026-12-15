@@ -1,0 +1,62 @@
+import { z } from 'zod';
+import { type Config } from './config.js';
+import { type Result } from './core.js';
+import { Http } from './http.js';
+declare const planSchema: z.ZodObject<{
+    version: z.ZodLiteral<1>;
+    operationId: z.ZodString;
+    network: z.ZodString;
+    chainId: z.ZodOptional<z.ZodString>;
+    endpoint: z.ZodString;
+    contract: z.ZodObject<{
+        version: z.ZodLiteral<"demo-20260908">;
+        confirmed: z.ZodBoolean;
+        trial: z.ZodOptional<z.ZodLiteral<true>>;
+        tokenHeader: z.ZodLiteral<"accessToken">;
+        hash: z.ZodLiteral<"sha256">;
+        fileNameMax: z.ZodUnion<readonly [z.ZodLiteral<40>, z.ZodLiteral<80>]>;
+    }, z.core.$strict>;
+    fileHash: z.ZodString;
+    fileName: z.ZodString;
+    address: z.ZodString;
+}, z.core.$strict>;
+export type EvidencePlan = z.infer<typeof planSchema>;
+export declare function prepareEvidence(config: Config, path: string, address: string, fileName?: string): Promise<EvidencePlan>;
+export declare function planDigest(plan: EvidencePlan): string;
+export declare class Evidence {
+    private readonly http;
+    private token?;
+    private session;
+    private readonly config;
+    constructor(config: Config, http?: Http);
+    private url;
+    private envelope;
+    login(apiKey: string, apiSecret: string): Promise<void>;
+    clearSession(): void;
+    confirmationDigest(value: EvidencePlan): string;
+    executeFileLocal(value: EvidencePlan, path: string, confirm: (summary: EvidencePlan) => Promise<boolean>): Promise<Result>;
+    executeLocal(plan: EvidencePlan, confirm: (summary: EvidencePlan) => Promise<boolean>): Promise<Result>;
+    execute(plan: EvidencePlan, journal: string, confirm: (summary: EvidencePlan) => Promise<boolean>, checked?: boolean): Promise<Result>;
+    status(requestNo: string): Promise<Result>;
+    statusLocal(operationId: string): Promise<Result>;
+    info(requestNo: string): Promise<unknown>;
+    lookup(fileHash: string): Promise<unknown>;
+    balance(): Promise<unknown>;
+    list(currentPage: number, pageSize: number, source?: number): Promise<unknown>;
+    verify(path: string, requestNo?: string): Promise<unknown>;
+    certificate(requestNo: string, output: string, lang?: 'cn' | 'en'): Promise<unknown>;
+}
+export declare function operationStatus(path: string): Promise<unknown>;
+export declare function localOperationStatus(operationId: string): Promise<{
+    operationId: string;
+    planDigest: string;
+    fileHash: string;
+    fileName: string;
+    address: string;
+    endpoint: string;
+    status: "pending" | "indeterminate";
+    createdAt: string;
+    chainId?: string | undefined;
+    requestNo?: string | undefined;
+}>;
+export {};

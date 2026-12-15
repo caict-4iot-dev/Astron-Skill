@@ -1,0 +1,7 @@
+node_modules/
+*.tgz
+.env*
+*.keystore.json
+.astron/
+coverage/
+config.local.json

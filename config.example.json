@@ -1,0 +1,9 @@
+{
+  "network": {
+    "family": "astron-international",
+    "name": "REPLACE_WITH_CONFIRMED_INTERNATIONAL_NETWORK"
+  },
+  "bop": {
+    "url": "https://bop-api.example.invalid"
+  }
+}

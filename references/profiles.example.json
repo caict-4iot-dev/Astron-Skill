@@ -1,0 +1,36 @@
+{
+  "nodes": [
+    {
+      "id": "demo-test",
+      "environment": "testnet",
+      "config": {
+        "network": { "family": "astron-international", "name": "示例国际测试网" },
+        "bop": { "url": "https://bop-api.example.invalid", "applicationUrl": "https://console.example.invalid", "subscriptionUrl": "wss://events.example.invalid" },
+        "evidence": {
+          "url": "https://proof-api.example.invalid",
+          "contract": { "version": "demo-20260908", "confirmed": false, "trial": true, "tokenHeader": "accessToken", "hash": "sha256", "fileNameMax": 40 }
+        },
+        "did": { "platformUrl": "https://wallet.example.invalid", "credentialUrl": "https://credentials.example.invalid", "revocationUrl": "https://revocation.example.invalid", "routeMode": "standard" }
+      },
+      "identities": [
+        { "id": "app-a", "role": "developer", "credentialRef": "demo-test-app" },
+        { "id": "proof-a", "role": "evidence", "credentialRef": "demo-test-proof" },
+        { "id": "issuer-a", "role": "issuer" },
+        { "id": "holder-a", "role": "holder" },
+        { "id": "verifier-a", "role": "verifier" }
+      ]
+    },
+    {
+      "id": "demo-main",
+      "environment": "mainnet",
+      "config": {
+        "network": { "family": "astron-international", "name": "另一国际部署，仅存证" },
+        "evidence": {
+          "url": "https://another-proof-api.example.invalid",
+          "contract": { "version": "demo-20260908", "confirmed": false, "trial": true, "tokenHeader": "accessToken", "hash": "sha256", "fileNameMax": 40 }
+        }
+      },
+      "identities": [{ "id": "proof-b", "role": "evidence", "credentialRef": "demo-main-proof" }]
+    }
+  ]
+}

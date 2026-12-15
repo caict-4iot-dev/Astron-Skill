@@ -1,0 +1,25 @@
+{
+  "updatedAt": "2026-12-14",
+  "scope": "astron-international",
+  "sources": [
+    {"id":"S01","title":"Astron 产品定位、用户确认的边界及本 Skill 命令约定","version":"2026-12-15 整理","scope":"产品定位、输入模板、BOP 首笔 nonce 和 auth_transfer 规则、DID 离线检查与验签命令、逐笔聊天确认、资料范围与联调前提；不是平台授权契约","files":["knowledge.md","bop.md","execution.md","integration.md","onboarding.md","coverage.md","did.md"]},
+    {"id":"S02","title":"星火链开放平台公开在线手册","url":"https://bop-docs.bitfactory.cn/#/","version":"2026-12-14 复核","scope":"控制台、开发文档与错误码；仅复用适用国际 Astron 的公开说明，不采纳示例节点与秘密","files":["knowledge.md","offline.md","bop.md","contracts.md","bop-guide.md","bop-developer.md"]},
+    {"id":"S03","title":"ASTRON跨境数据核验平台-用户手册","version":"用户提供版本，2026-12-14 复核","scope":"仅可信存证、文件核验及资源管理","files":["evidence.md","evidence-guide.md"]},
+    {"id":"S04","title":"CN-API Service Documentation","version":"用户提供13页PDF，2026-12-14 复核","scope":"可信存证公开接口；字段差异仍需部署核实","files":["evidence.md","evidence-api.md"]},
+    {"id":"S05","title":"星火链网国际节点数字身份平台用户、插件钱包、客户端插件SDK及发证/校验SDK手册","version":"用户提供公开资料，2026-12-14 复核","scope":"角色、钱包、门户和公开接入流程；不分发SDK源码","files":["did.md","identity-guide.md","wallet.md","identity-sdk.md"]},
+    {"id":"S06","title":"@caict-bif/bif-encryption 公开包 API","url":"https://www.npmjs.com/package/@caict-bif/bif-encryption","version":"1.3.0","scope":"公钥/BID与本机验签；凭证原始JWS字节对所给公钥的局部验签，不证明发证方授权或凭证有效；ED25519/SM2身份、legacy Keystore创建/导入/改密CLI需显式秘密授权，受检交易签名仅通过逐笔确认后的BOP执行；仅合成密钥测试，不代表目标链或钱包已兼容测试","files":["offline.md","did.md"]},
+    {"id":"S07","title":"Astron Solidity 编译器公开包","url":"https://www.npmjs.com/package/@bifproject/solc-bif","version":"0.8.21-5；实际编译器0.8.21-ci.2024.3.4预发布版","scope":"本地Standard JSON编译；有上游勿用于生产警告，不表示目标链部署通过","files":["contracts.md"]},
+    {"id":"S08","title":"Astron ABI 公开包","url":"https://www.npmjs.com/package/@bifproject/ethereumjs-abi","version":"1.0.0；上游已弃用","scope":"标量及一维静态元素数组、调用和事件；仅ED25519的24字节地址，不支持多维数组/tuple，不表示目标链调用通过","files":["offline.md","contracts.md"]},
+    {"id":"S09","title":"公开链协议 protobuf 包及运行库","url":"https://www.npmjs.com/package/@caict/bif-protocol","version":"@caict/bif-protocol 1.0.2；google-protobuf 3.21.4","scope":"无损int64适配与有限交易构建检查；BOP受控执行另见S02，不证明目标国际链兼容","files":["offline.md","bop.md","contracts.md"]},
+    {"id":"S10","title":"数字身份 TypeScript SDK 公开包 API","url":"https://www.npmjs.com/package/@caict-bif/bid-typescript-sdk","version":"1.0.0；2026-10-23隔离验证","scope":"11类查询、普通及门户登录的公开工厂运行适配及公开解析器品牌类型严格编译验证；公开VC结构与proof.jwt展示字段供离线检查参考，原始JWS字节和算法绑定做严格验签交叉测试，不采用宽松回退或复制源码；只用合成身份与mock；许可、传递依赖engines及正式依赖接入待解决","files":["did.md"]}
+    ,{"id":"S11","title":"开放平台用户手册：数据服务","version":"2026-12-15 核对","scope":"控制台请求统计与排查参考，不代表具体部署配置或链上交易结果","files":["bop-guide.md"]},
+    {"id":"S12","title":"开放平台开发手册：安装 Node.js SDK、查询合约调用数据、Remix IDE 星火插件常见问题","version":"2026-12-15 核对","scope":"SDK 安装、callContract 响应与插件使用说明，不代表目标环境兼容性","files":["bop-developer.md"]},
+    {"id":"S13","title":"开放平台基础 API：getAccount、getLedger、getTransactionHistory","version":"2026-12-15 核对","scope":"历史账户状态、区块共识信息和按高度分页查询交易","files":["bop-developer.md"]},
+    {"id":"S14","title":"开放平台基础 API：queryTransaction、queryCacheTransaction、txCacheSize、queryDiscard、testTransaction","version":"2026-12-15 核对","scope":"交易列表、缓存池、丢弃记录和估费结果判读","files":["bop-developer.md"]},
+    {"id":"S15","title":"开放平台基础 API：提交交易到节点、基础交易状态码","version":"2026-12-15 核对","scope":"提交结构、回执字段与错误码；本机状态及重放限制以 Skill 实现为准","files":["bop-developer.md"]},
+    {"id":"S16","title":"智能合约开发教程：JavaScript 合约内置 API、Solidity 合约介绍、Solidity 合约事件","version":"2026-12-15 核对","scope":"存储、调用者、跨合约调用、整数运算、交易日志、地址与指令差异、事件索引","files":["contracts.md"]},
+    {"id":"S17","title":"开放平台基础 API：getAccountBase、getAccountMetaData","version":"2026-12-15 核对","scope":"账户基础信息、元数据键值和版本","files":["bop-developer.md"]},
+    {"id":"S18","title":"开放平台开发手册：安装 Java SDK、SDK 进阶示例","version":"2026-12-15 核对","scope":"Java 余额查询、操作类型与 nonce 模式","files":["bop-developer.md"]},
+    {"id":"S19","title":"开放平台开发手册：Remix 插件 ERC721 试用、SDK 合约部署与调用、OpenZeppelin 合约模板","version":"2026-12-15 核对","scope":"插件操作、SDK 示例入口和定制模板支持范围，未实测插件和 SDK","files":["contracts.md"]}
+  ]
+}
