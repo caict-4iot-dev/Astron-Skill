@@ -39,7 +39,7 @@ export declare const configSchema: z.ZodObject<{
     did: z.ZodOptional<z.ZodObject<{
         platformUrl: z.ZodString;
         credentialUrl: z.ZodString;
-        revocationUrl: z.ZodString;
+        revocationUrl: z.ZodOptional<z.ZodString>;
         routeMode: z.ZodEnum<{
             standard: "standard";
             "issuer-portal": "issuer-portal";

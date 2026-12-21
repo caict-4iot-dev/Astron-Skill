@@ -81,4 +81,6 @@ export declare function rekeyKeystore(value: unknown, oldPassword: string, newPa
     balanceChecked: boolean;
 };
 export declare function signKeystoreTransaction(value: unknown, secret: string, expectedPublicKey: string, blob: unknown, expected: unknown): string;
+export declare function signKeystoreDidChallenge(value: unknown, secret: string, expectedPublicKey: string, challenge: string): string;
+export declare function signKeystoreDidPayload(value: unknown, secret: string, expectedPublicKey: string, messageHex: string): string;
 export {};

@@ -7,6 +7,22 @@ export type DidSigner = {
     readonly algorithm: 'ED25519' | 'SM2';
     sign(messageHex: string): string | Promise<string>;
 };
+export type DidLoginReview = (plan: {
+    bid: string;
+    publicKey: string;
+    request: unknown;
+    urls: string[];
+}) => boolean | Promise<boolean>;
+export declare function createDidKeystoreSigner(input: {
+    keystore: unknown;
+    password: string;
+    publicKey: string;
+    address: string;
+    algorithm: 'ED25519' | 'SM2';
+    reviewLogin: DidLoginReview;
+}): DidSigner & {
+    reviewLogin: DidLoginReview;
+};
 type Session = {
     readonly bid: string;
     readonly publicKey: string;
@@ -66,7 +82,7 @@ export type DidSdk = {
     configureBidSdk(urls: {
         vcPlatformUrl: string;
         vcCredentialUrl: string;
-        vcRevocationUrl: string;
+        vcRevocationUrl?: string;
     }): unknown;
     createVcOperations(): {
         platform: {
@@ -103,6 +119,13 @@ export declare class DidReads {
     private readonly http;
     private readonly config;
     constructor(config: Config, sdk: DidSdk, http?: Http);
-    query(value: unknown, signer: DidSigner): Promise<Result>;
+    query(value: unknown, signer: DidSigner & {
+        reviewLogin(plan: {
+            bid: string;
+            publicKey: string;
+            request: unknown;
+            urls: string[];
+        }): boolean | Promise<boolean>;
+    }): Promise<Result>;
 }
 export {};

@@ -1,3 +1,5 @@
+import { checkDownloadedCredential } from './credential.js';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import encryption from '@caict-bif/bif-encryption';
 import { configSchema, type Config } from './config.js';
@@ -5,6 +7,7 @@ import { assert, object, type Result } from './core.js';
 import { endpoint, Http, type Transport } from './http.js';
 import { publicIdentity, validateAddress, verifySignature } from './offline.js';
 import { redactSecrets } from './redact.js';
+import { signKeystoreDidChallenge } from './keystore.js';
 
 export type DidSigner = {
   readonly address: string;
@@ -12,6 +15,24 @@ export type DidSigner = {
   readonly algorithm: 'ED25519' | 'SM2';
   sign(messageHex: string): string | Promise<string>;
 };
+export type DidLoginReview = (plan: { bid: string; publicKey: string; request: unknown; urls: string[] }) => boolean | Promise<boolean>;
+
+export function createDidKeystoreSigner(input: {
+  keystore: unknown;
+  password: string;
+  publicKey: string;
+  address: string;
+  algorithm: 'ED25519' | 'SM2';
+  reviewLogin: DidLoginReview;
+}): DidSigner & { reviewLogin: DidLoginReview } {
+  return {
+    address: input.address,
+    publicKey: input.publicKey,
+    algorithm: input.algorithm,
+    reviewLogin: input.reviewLogin,
+    sign: (challenge) => signKeystoreDidChallenge(input.keystore, input.password, input.publicKey, challenge)
+  };
+}
 type Session = { readonly bid: string; readonly publicKey: string; readonly accessToken: string };
 type Platform = {
   login(input: { bid: string; signer: DidSigner }): Promise<Session>;
@@ -36,7 +57,7 @@ type Issuer = {
 
 // Public SDK factories are injected until redistribution/license review is complete.
 export type DidSdk = {
-  configureBidSdk(urls: { vcPlatformUrl: string; vcCredentialUrl: string; vcRevocationUrl: string }): unknown;
+  configureBidSdk(urls: { vcPlatformUrl: string; vcCredentialUrl: string; vcRevocationUrl?: string }): unknown;
   createVcOperations(): {
     platform: { create(options: { fetcher: Transport; timeoutMs: number; shouldRetryOn(code: number): boolean; routes?: Readonly<Record<string, string>> }): Platform };
     holder: { create(platform: Platform): Holder };
@@ -100,7 +121,9 @@ export class DidReads {
   }
 
   // Internal adapter only: a callback is not a validated trusted terminal or user authorization.
-  async query(value: unknown, signer: DidSigner): Promise<Result> {
+  async query(value: unknown, signer: DidSigner & {
+    reviewLogin(plan: { bid: string; publicKey: string; request: unknown; urls: string[] }): boolean | Promise<boolean>;
+  }): Promise<Result> {
     const parsed = queries.safeParse(value);
     assert(parsed.success, 'DID_INPUT', 'Use a supported DID read query and its documented fields. Writes, secrets and session overrides are not accepted.');
     const { query, ...input } = parsed.data;
@@ -111,6 +134,15 @@ export class DidReads {
     const algorithm = encryption.getCryptoTypeFromPubKey(signer.publicKey);
     assert(identity.address === signer.address && ((signer.algorithm === 'ED25519' && algorithm === encryption.CRYPTO_ED25519) || (signer.algorithm === 'SM2' && algorithm === encryption.CRYPTO_SM2)), 'DID_IDENTITY', 'Signer public key, algorithm and BID must identify the same supported identity.');
     const address = identity.address;
+    const expectedBody: Record<string, unknown> = structuredClone(input);
+    switch (query) {
+      case 'holder-recommended': expectedBody.type = '2'; break;
+      case 'holder-pending': expectedBody.applyerBid = address; break;
+      case 'holder-application-status': Object.assign(expectedBody, { pageStart: 1, pageSize: 2 }); break;
+      case 'holder-download': expectedBody.userBid = address; break;
+      case 'issuer-applications':
+      case 'issuer-templates': expectedBody.issuerBid = address; break;
+    }
     const publicKey = identity.publicKey;
     const randomUrl = endpoint(did.platformUrl, 'server/bid/auth/random').href;
     const authUrl = endpoint(did.platformUrl, 'server/bid/auth').href;
@@ -119,6 +151,7 @@ export class DidReads {
     const calls = [randomUrl, authUrl, ...(portal ? [endpoint(did.credentialUrl, 'api/omp/sp/user/login').href] : []), readUrl];
     let call = 0;
     let challenge: string | undefined;
+    let application: { status: string; credentialId?: string; type?: number } | undefined;
     let signature: string | undefined;
     let signing = false;
     let active = true;
@@ -145,8 +178,22 @@ export class DidReads {
       if (call === 1) assert(signature !== undefined && Object.keys(body).length === 3 && body.randomStr === challenge && body.signBlob === signature && body.publicKey === publicKey && !headers.has('accessToken'), 'DID_AUTH', 'Login does not match the reviewed challenge and signer.');
       if (portal && call === 2) assert(walletToken !== undefined && Object.keys(body).length === 1 && body.accessToken === walletToken && !headers.has('accessToken'), 'DID_SESSION', 'Portal exchange must use only this flow\'s wallet token.');
       if (call === calls.length - 1) assert(headers.get('accessToken') === token && token !== undefined, 'DID_SESSION', 'Query must use this flow\'s own login token.');
+      if (call === calls.length - 1) assert(isDeepStrictEqual(body, expectedBody), 'DID_BODY', 'Query body does not match the reviewed request and identity.');
       const step = call++;
       const response = await this.http.request(new URL(url), 'POST', body, Object.fromEntries(headers));
+      if (step === calls.length - 1 && parsed.data.query === 'holder-application-status') {
+        // The SDK drops applyNo when normalizing the owner list.
+        const envelope = z.object({ errorCode: z.literal(0), data: z.object({
+          page: z.object({ pageTotal: z.literal(1), pageStart: z.int(), pageSize: z.int() }),
+          dataList: z.tuple([z.object({
+            applyNo: z.literal(parsed.data.applyNo), status: z.literal([1, 2, 3, '1', '2', '3']),
+            credentialBid: z.string().min(1).nullish(), type: z.int().optional(), userBid: z.literal(address).optional()
+          })])
+        }) }).parse(await response.clone().json());
+        const [row] = envelope.data.dataList;
+        application = { status: String(row.status), ...(row.credentialBid ? { credentialId: row.credentialBid } : {}),
+          ...(row.type === undefined ? {} : { type: row.type }) };
+      }
       if (step === 0) {
         const result = object(await response.clone().json());
         const data = object(result.data);
@@ -164,8 +211,12 @@ export class DidReads {
     };
     let token: string | undefined;
     try {
+      if (await signer.reviewLogin({ bid: address, publicKey, request: structuredClone(parsed.data), urls: [...calls] }) !== true) {
+        return { status: 'failed', error: { code: 'DID_DECLINED', message: 'Login was not approved. No request was sent.' } };
+      }
       // Configuration and construction are synchronous; each client snapshots these URLs.
-      this.sdk.configureBidSdk({ vcPlatformUrl: did.platformUrl, vcCredentialUrl: did.credentialUrl, vcRevocationUrl: did.revocationUrl });
+      this.sdk.configureBidSdk({ vcPlatformUrl: did.platformUrl, vcCredentialUrl: did.credentialUrl,
+        ...(did.revocationUrl ? { vcRevocationUrl: did.revocationUrl } : {}) });
       const vc = this.sdk.createVcOperations();
       const platform = vc.platform.create({ fetcher, timeoutMs: 15000, shouldRetryOn: () => false, ...(portal ? { routes: portalRoutes } : {}) });
       const login = { bid: address, signer: guardedSigner };
@@ -188,6 +239,20 @@ export class DidReads {
         case 'issuer-categories': result = await vc.issuer.create(platform).listCategories(session); break;
       }
       assert(Number(call) === calls.length, 'DID_RESPONSE', 'Query did not complete the expected request sequence.');
+      if (parsed.data.query === 'holder-download') checkDownloadedCredential(result, parsed.data.credentialId, address);
+      if (parsed.data.query === 'issuer-application-detail') {
+        const detail = object(result);
+        const expected = { issuerBid: address, applyNo: parsed.data.applyNo, credentialBid: parsed.data.credentialBid };
+        for (const [key, value] of Object.entries(expected)) {
+          assert(value === undefined || !(key in detail) || detail[key] === value, 'DID_RESPONSE', 'Application detail conflicts with the reviewed query.');
+        }
+        return { status: 'ok', data: { query, bid: address, result: redactSecrets(detail, [token, ...(walletToken ? [walletToken] : [])]) },
+          warnings: ['Issuer association is not verified. Do not use this response to authorize issuance or rejection.'] };
+      }
+      if (query === 'holder-application-status') {
+        assert(application !== undefined && isDeepStrictEqual(result, application), 'DID_RESPONSE', 'Application status does not match the platform response.');
+        result = { ...application, ownership: 'not_verified' };
+      }
       return { status: 'ok', data: { query, bid: address, result: redactSecrets(result, [token, walletToken].filter((item): item is string => item !== undefined)) }, ...(query === 'holder-download' ? { warnings: ['Downloaded credential is private business data. No signature, issuer trust, expiry, holder possession or revocation verification was performed.'] } : {}) };
     } catch {
       return { status: 'failed', error: { code: 'DID_READ', message: 'DID read or login failed. No remote error details or credentials were emitted, and no retry was attempted.' } };

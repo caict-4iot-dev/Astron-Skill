@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import JSONbig from 'json-bigint';
 import { assert, ToolError } from './core.js';
-import { inspectKeystore, rekeyKeystore } from './keystore.js';
+import { importKeystore, inspectKeystore, rekeyKeystore } from './keystore.js';
 import { publicIdentity } from './offline.js';
 const run = promisify(execFile);
 const strictJson = JSONbig({ strict: true, protoAction: 'error', constructorAction: 'error' });
@@ -37,25 +37,25 @@ async function noLinks(path) {
         current = parent;
     }
 }
-async function windowsAcl(path, action) {
+async function windowsAcl(path, action, sourceFile = false) {
     const systemRoot = process.env.SystemRoot;
     assert(systemRoot && isAbsolute(systemRoot), 'STATE_PERMISSIONS', 'Windows system PowerShell is required for local access control.');
     try {
         await run(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            fileURLToPath(new URL('../scripts/state-acl.ps1', import.meta.url)), '-Action', action, '-Path', path
+            fileURLToPath(new URL('../scripts/state-acl.ps1', import.meta.url)), '-Action', action, '-Path', path, ...(sourceFile ? ['-SourceFile'] : [])
         ], { windowsHide: true, timeout: 15000, maxBuffer: 4096 });
     }
     catch {
         throw new ToolError('STATE_PERMISSIONS', 'Local state access control could not be established or verified. Existing permissions were not changed.');
     }
 }
-async function check(path, directory) {
+async function check(path, directory, sourceFile = false) {
     await noLinks(path);
     const stat = await lstat(path);
     assert(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1, 'STATE_PERMISSIONS', 'Local state must use regular private directories and single-link files.');
     if (process.platform === 'win32')
-        await windowsAcl(path, 'check');
+        await windowsAcl(path, 'check', sourceFile);
     else
         assert(stat.uid === process.getuid() && (stat.mode & 0o077) === 0 && (stat.mode & 0o700) === (directory ? 0o700 : 0o600), 'STATE_PERMISSIONS', 'Local state must be owned by this user with directory mode 0700 and file mode 0600.');
 }
@@ -75,7 +75,7 @@ async function privateDirectory(path) {
     await check(path, true);
 }
 export async function localRecordDirectory(kind) {
-    assert(kind === 'bop' || kind === 'evidence', 'STATE_PATH', 'Expected a supported local business record category.');
+    assert(kind === 'bop' || kind === 'evidence' || kind === 'did', 'STATE_PATH', 'Expected a supported local business record category.');
     const directory = localStateDirectory();
     try {
         const base = dirname(directory);
@@ -124,6 +124,43 @@ export class KeystoreFiles {
             await check(join(this.directory, 'keystores'), true);
         }
     }
+    async importFile(path, expectedPublicKey, password) {
+        const expected = publicIdentity(expectedPublicKey);
+        const buffer = Buffer.alloc(16385);
+        try {
+            assert(isAbsolute(path) && !path.startsWith('\\') && !path.startsWith('//'), 'INPUT', 'Use an absolute local path.');
+            await check(path, false, true);
+            const before = await lstat(path);
+            const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+            try {
+                const stat = await handle.stat();
+                if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino || stat.size > 16384)
+                    throw new Error();
+                const { bytesRead } = await handle.read(buffer);
+                if (bytesRead !== stat.size)
+                    throw new Error();
+                const content = buffer.toString('utf8', 0, bytesRead);
+                const keys = content.match(/pri[A-Za-z0-9]+/gu) ?? [];
+                if (keys.length !== 1)
+                    throw new Error();
+                const key = keys[0];
+                const created = importKeystore(key, password);
+                if (created.identity.publicKey !== expected.publicKey)
+                    throw new Error();
+                await this.save(created.keystore, expected.publicKey);
+                return { identity: expected, encryptedFileSaved: true };
+            }
+            finally {
+                await handle.close();
+            }
+        }
+        catch {
+            throw new ToolError('KEYSTORE_IMPORT', 'Check private file permissions, key format, expected identity and existing Keystore.');
+        }
+        finally {
+            buffer.fill(0);
+        }
+    }
     async save(value, expectedPublicKey) {
         const store = inspectKeystore(value, expectedPublicKey);
         const bytes = Buffer.from(JSON.stringify(store));
@@ -133,6 +170,8 @@ export class KeystoreFiles {
         try {
             await this.directories(true);
             handle = await open(file, 'wx', 0o600);
+            if (process.platform === 'win32')
+                await windowsAcl(file, 'create');
             await check(file, false);
             await handle.writeFile(bytes);
             await handle.sync();

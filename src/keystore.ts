@@ -99,3 +99,32 @@ export function signKeystoreTransaction(value: unknown, secret: string, expected
     throw new ToolError('KEYSTORE_SIGN', 'Local transaction signing failed. No key or raw dependency error was emitted.');
   } finally { privateKey = undefined; }
 }
+
+export function signKeystoreDidChallenge(value: unknown, secret: string, expectedPublicKey: string, challenge: string): string {
+  assert(typeof challenge === 'string' && /^(?:[a-fA-F0-9]{2})+$/.test(challenge), 'KEYSTORE_CHALLENGE', 'DID login requires a complete hexadecimal challenge.');
+  let privateKey: string | undefined;
+  try {
+    privateKey = unlock(value, secret, expectedPublicKey);
+    const signature = encryption.sign(challenge, privateKey);
+    assert(verifySignature(challenge, signature, expectedPublicKey), 'KEYSTORE_SIGN', 'Local DID challenge signing did not produce a valid signature.');
+    return signature;
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    throw new ToolError('KEYSTORE_SIGN', 'Local DID challenge signing failed. No key or raw dependency error was emitted.');
+  } finally { privateKey = undefined; }
+}
+
+// Dedicated DID write payload/blob signer; kept separate from transaction and login challenge signing.
+export function signKeystoreDidPayload(value: unknown, secret: string, expectedPublicKey: string, messageHex: string): string {
+  assert(typeof messageHex === 'string' && /^(?:[a-fA-F0-9]{2})+$/.test(messageHex), 'KEYSTORE_DID_PAYLOAD', 'DID payload signing requires complete hexadecimal bytes.');
+  let privateKey: string | undefined;
+  try {
+    privateKey = unlock(value, secret, expectedPublicKey);
+    const signature = encryption.sign(messageHex, privateKey);
+    assert(verifySignature(messageHex, signature, expectedPublicKey), 'KEYSTORE_SIGN', 'Local DID payload signing did not produce a valid signature.');
+    return signature;
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    throw new ToolError('KEYSTORE_SIGN', 'Local DID payload signing failed. No key or raw dependency error was emitted.');
+  } finally { privateKey = undefined; }
+}

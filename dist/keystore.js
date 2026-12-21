@@ -106,3 +106,40 @@ export function signKeystoreTransaction(value, secret, expectedPublicKey, blob, 
         privateKey = undefined;
     }
 }
+export function signKeystoreDidChallenge(value, secret, expectedPublicKey, challenge) {
+    assert(typeof challenge === 'string' && /^(?:[a-fA-F0-9]{2})+$/.test(challenge), 'KEYSTORE_CHALLENGE', 'DID login requires a complete hexadecimal challenge.');
+    let privateKey;
+    try {
+        privateKey = unlock(value, secret, expectedPublicKey);
+        const signature = encryption.sign(challenge, privateKey);
+        assert(verifySignature(challenge, signature, expectedPublicKey), 'KEYSTORE_SIGN', 'Local DID challenge signing did not produce a valid signature.');
+        return signature;
+    }
+    catch (error) {
+        if (error instanceof ToolError)
+            throw error;
+        throw new ToolError('KEYSTORE_SIGN', 'Local DID challenge signing failed. No key or raw dependency error was emitted.');
+    }
+    finally {
+        privateKey = undefined;
+    }
+}
+// Dedicated DID write payload/blob signer; kept separate from transaction and login challenge signing.
+export function signKeystoreDidPayload(value, secret, expectedPublicKey, messageHex) {
+    assert(typeof messageHex === 'string' && /^(?:[a-fA-F0-9]{2})+$/.test(messageHex), 'KEYSTORE_DID_PAYLOAD', 'DID payload signing requires complete hexadecimal bytes.');
+    let privateKey;
+    try {
+        privateKey = unlock(value, secret, expectedPublicKey);
+        const signature = encryption.sign(messageHex, privateKey);
+        assert(verifySignature(messageHex, signature, expectedPublicKey), 'KEYSTORE_SIGN', 'Local DID payload signing did not produce a valid signature.');
+        return signature;
+    }
+    catch (error) {
+        if (error instanceof ToolError)
+            throw error;
+        throw new ToolError('KEYSTORE_SIGN', 'Local DID payload signing failed. No key or raw dependency error was emitted.');
+    }
+    finally {
+        privateKey = undefined;
+    }
+}

@@ -36,7 +36,7 @@ node scripts/astron.mjs config check --config references/profiles.example.json -
 | --- | --- |
 | 开放平台 `bop` | `url` 是该网络 OpenAPI 基址，不是开发者网站。可选 `applicationUrl` 为控制台；需要订阅时另填完整 `subscriptionUrl`（WSS），不推断端口 |
 | 可信存证 `evidence` | `url` 是核验接口基址，不是用户端或管理端。`contract` 需确认版本、头名、摘要规则和文件名限制，见下文 |
-| 数字身份 `did` | `platformUrl`、`credentialUrl`、`revocationUrl` 分别按部署确认，`routeMode` 选 `standard` 或 `issuer-portal`。仅有治理或发证网页不能推断服务地址。未确认时只做本地检查 |
+| 数字身份 `did` | 按部署确认 `platformUrl`、`credentialUrl`，`routeMode` 选 `standard` 或 `issuer-portal`。没有独立吊销地址时可省略 `revocationUrl`，不推断共用地址或吊销状态。仅有治理或发证网页不能推断服务地址。未确认时只做本地检查 |
 
 存证现有兼容配置为 `version: demo-20260908`、`tokenHeader: accessToken`、`hash: sha256`。已确认的部署填 `confirmed:true` 和确认的 `fileNameMax`（40 或 80）。未确认时只有用户明确同意试测才能按示例使用 `confirmed:false`、`trial:true` 和 40；环境是测试网不等于同意试测，试测也可能消耗资源。
 

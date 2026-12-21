@@ -1,5 +1,11 @@
 # Astron 离线工具
 
+### 本机导入已有私钥文件
+
+用户本人在独立终端运行 `node dist/cli.js keystore import-file --input request.json`。请求 JSON 只包含 file（已有私钥文件的绝对路径）和 publicKey（通过可信渠道核对的预期公钥）。不要把私钥或口令写入请求，不要通过聊天或录屏终端操作。源文件仅含单个编码私钥，最多 256 字节，不允许链接；Windows 检查 ACL，Linux/macOS 要求本人所有且权限为 0600。
+
+核对屏幕上的 BID，输入两次新口令（12 至 256 个字符，隐藏输入）。不匹配时拒绝导入，不覆盖已有 Keystore，不删除源文件。成功仅代表本机保存，不代表远程登录或授权。该交互入口仍待各平台实机验证。
+
 更新：2026-10-23。依据 S02 的开发工具和公开包 S06、S08、S09。
 
 命令：`node scripts/astron.mjs offline <子命令> --input <文件>`。输入不包含秘密。

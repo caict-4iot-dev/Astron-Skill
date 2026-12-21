@@ -77,6 +77,24 @@ function parseCredential(content) {
     assert(payloadSchema.safeParse(payload).success, 'VC_FORMAT', 'Credential payload does not match the documented Astron VC structure.');
     return { envelope, segments, header, payload };
 }
+function normalizeDownloadTimestamps(record) {
+    const normalized = Object.assign(Object.create(null), record);
+    for (const field of ['issuanceDate', 'validBefore']) {
+        const value = normalized[field];
+        if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u.test(value)) {
+            normalized[field] = `${value.replace(' ', 'T')}Z`;
+        }
+    }
+    return normalized;
+}
+export function checkDownloadedCredential(value, id, holder) {
+    const download = z.object({ jws: nonempty, vc: z.string().nullish(), issueBid: nonempty, issueName: nonempty }).parse(value);
+    const { envelope, payload } = parseCredential(download.jws);
+    assert(!envelope && payload.id === id && payload.issuer === download.issueBid && object(payload.credentialSubject).id === holder, 'VC_DOWNLOAD', 'Expected a compact credential for the requested ID, issuer and holder.');
+    if (download.vc?.trim()) {
+        assert(Buffer.byteLength(download.vc) <= limit && isDeepStrictEqual(normalizeDownloadTimestamps(parse(download.vc)), payload), 'VC_DOWNLOAD', 'Credential content differs from the JWS payload.');
+    }
+}
 export function inspectCredential(content) {
     try {
         const { envelope, header, payload } = parseCredential(content);

@@ -33,6 +33,28 @@ async function fixture(t) {
   return { root, files, file: join(files.directory, 'keystores', `${createHash('sha256').update(key.encPublicKey).digest('hex')}.json`) };
 }
 
+test('local key file import checks identity, protects output and refuses overwrite', async t => {
+  const { root, files, file } = await fixture(t);
+  const path = join(root, 'private', 'synthetic.txt');
+  if (process.platform === 'win32') {
+    const p = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/state-acl.ps1'), 'create', dirname(path)]);
+    assert.equal(p.status, 0);
+  } else await fs.mkdir(dirname(path), { mode: 0o700 });
+  await fs.writeFile(path, key.encPrivateKey, { mode: 0o600 });
+  const other = encryption.getBidAndKeyPair().encPublicKey;
+  await assert.rejects(files.importFile(path, other, secret), { code: 'KEYSTORE_IMPORT' });
+  const result = await files.importFile(path, key.encPublicKey, secret);
+  assert.equal(result.identity.publicKey, key.encPublicKey);
+  const saved = await fs.readFile(file, 'utf8');
+  for (const value of [secret, key.encPrivateKey]) assert.ok(!(JSON.stringify(result) + saved).includes(value));
+  await assert.rejects(files.importFile(path, key.encPublicKey, secret), { code: 'KEYSTORE_IMPORT' });
+  assert.equal(await fs.readFile(file, 'utf8'), saved);
+  const request = join(root, 'input.json');
+  await fs.writeFile(request, JSON.stringify({ file: path, publicKey: key.encPublicKey }));
+  const cli = spawnSync(process.execPath, ['dist/cli.js', 'keystore', 'import-file', '--input', request], { encoding: 'utf8' });
+  assert.match(cli.stdout, /LOCAL_CONSOLE/u);
+});
+
 function acl(path, body) {
   const program = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(program, ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop'; $p=$env:ASTRON_ACL_TEST_PATH; ${body}`], { env: { ...process.env, ASTRON_ACL_TEST_PATH: path }, encoding: 'utf8', windowsHide: true });

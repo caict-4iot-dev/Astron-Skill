@@ -1,7 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { open, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
+import encryption from '@caict-bif/bif-encryption';
 import { BOP_CHAIN_ID, listProfiles, loadDeployment, type Config, type Deployment } from './config.js';
 import { assert, displayUnits, failure, json, object, stringify, text, ToolError, units, type Result } from './core.js';
 import { checkJavaScript, compileSolidity } from './contracts.js';
@@ -14,27 +16,46 @@ import { BopTransactions } from './bop-transactions.js';
 import { BopSubscriptions } from './subscriptions.js';
 import { abiIds, decodeAbi, decodeEvent, encodeAbi } from './abi.js';
 import { buildTransaction, inspectTransaction } from './transactions.js';
-import { didReadPaths } from './did.js';
+import { createDidKeystoreSigner, DidReads, didReadPaths } from './did.js';
+import { createDidWriteKeystoreSigner, DidWrites, parseDidWriteAction, readDidWriteRecord } from './did-writes.js';
+import { createNativeDidSdk } from './did-vc.js';
+import { createBopChainMetadataReader, createBopIssuerDocumentReader, verifyDidCredential, verifyHolderPresentation, verifySelectiveDisclosureCredential, type IssuerDidDocument } from './did-verify.js';
 import { checkCredentialSignatureFile, inspectCredentialFile } from './credential.js';
 import { createKeystore, importKeystore } from './keystore.js';
-import { KeystoreFiles } from './keystore-files.js';
+import { KeystoreFiles, localRecordDirectory } from './keystore-files.js';
 
 const help = {
-  version: '0.1.0',
-  input: 'JSON via --input FILE, or --input - for stdin. Secrets are rejected by default. Selected BOP/evidence commands and Keystore create/import/rekey require explicit --allow-agent-secrets consent; model-visible input is not a secret-isolated channel.',
+  version: '1.0.0',
+  input: 'JSON via --input FILE, or --input - for stdin. Secrets are rejected by default. Selected BOP/evidence/DID commands and Keystore create/import/rekey require explicit --allow-agent-secrets consent; model-visible input is not a secret-isolated channel.',
   commands: {
     knowledge: ['search {query}', 'sources'],
     offline: ['hash {file}', 'amount {amount} OR {units}', 'encoding {value,from,to}', 'public-key {publicKey}', 'address {address}', 'verify {messageHex,signature,publicKey}', 'abi-encode {types,values}', 'abi-decode {types,data}', 'abi-ids {name,types}', 'abi-call {name,types,values}', 'abi-event {name,types,indexed,topics,data}', 'tx-build {sourceAddress,nonce,feeLimitUnits,gasPriceUnits,ceilLedgerSeq,domainId,operations}', 'tx-inspect {blob,expected}'],
     bop: ['routes', 'contract-check {source}', 'contract-compile {language,sources,settings}', 'watch {requests,durationMs,maxEvents} --config FILE (bounded WSS sample, no credentials)', 'probe {family:"astron-international",environment:"testnet",url,address,credentials} --allow-agent-secrets (read-only observation, no saved configuration)', 'read {credentials,route,params?} --config FILE --allow-agent-secrets', 'account {credentials,address,domainId?} --config FILE --allow-agent-secrets', 'contract-call {credentials,params} --config FILE --allow-agent-secrets', 'contract-receipt {credentials,params:{hash,contractAddress?,event?}} --config FILE --allow-agent-secrets', 'prepare {credentials,publicKey,transaction} --config FILE --allow-agent-secrets [--output NEW_PLAN_FILE]', 'execute {credentials,planFile,password,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets', 'local-status {credentials,sourceAddress,hash} --config FILE --allow-agent-secrets'],
     evidence: ['hash {file}', 'prepare {file,address,fileName?} --config FILE --output NEW_FILE', 'execute {credentials,planFile,file,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets', 'read {credentials,route,params?} --config FILE --allow-agent-secrets (routes: status,local-status,info,lookup,balance,list,verify,certificate)'],
-    did: ['status', 'inspect {file}', 'signature {file,publicKey}'],
-    keystore: ['create {algorithm,password} --allow-agent-secrets', 'import {privateKey,password} --allow-agent-secrets', 'inspect {publicKey}', 'rekey {publicKey,oldPassword,newPassword} --allow-agent-secrets'],
+    did: [
+      'status',
+      'inspect {file}',
+      'signature {file,publicKey}',
+      'read {publicKey,password,query,...} --config FILE --allow-agent-secrets',
+      'prepare {publicKey,action,...} --config FILE [--output NEW_PLAN_FILE]',
+      'execute {planFile,password,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets',
+      'local-status {operationId}',
+      'verify {file|credential,issuerPublicKeys?,issuerDocument?,contracts?,credentials?,now?} [--config FILE] [--allow-agent-secrets]',
+      'verify-presentation {file|presentation,expectedChallenge,expectedDomain,holderPublicKey,expectedCredentialIds?,now?,maxClockSkewMs?} [--config FILE]',
+      'verify-disclosure {file|credential,issuerPublicKey} [--config FILE]'
+    ],
+    keystore: ['create {algorithm,password} --allow-agent-secrets', 'import {privateKey,password} --allow-agent-secrets', 'import-file {file,publicKey} local console only', 'inspect {publicKey}', 'rekey {publicKey,oldPassword,newPassword} --allow-agent-secrets'],
     config: ['list --config PROFILES', 'check --config FILE [--node ID [--identity ID]]'],
     operation: ['status {file}', 'local-status {operationId}']
   },
-  profiles: 'See references/onboarding.md. For multi-node files, select --node ID --identity ID per BOP/evidence operation (watch: --node only). Include the matching top-level credentialRef label alongside credentials. No automatic secret lookup or default profile.',
-  execution: { bop: 'execute {credentials,planFile,password,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets', evidence: 'execute {credentials,planFile,file,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets', plans: 'prepare --output NEW_PLAN_FILE saves a nonsecret plan. Use the returned confirmationDigest as confirmation.planDigest.' },
-  remoteExecution: 'BOP and evidence execute require per-operation chat approval conveyed honestly by the host. The flag and digest cannot prove human authorization. Fixed checked journals prevent automatic replay. DID and enhanced writes remain unavailable. Live checks covered one evidence workflow and BOP testnet activation, transfer, JS deployment and query, not WSS or DID.'
+  profiles: 'See references/onboarding.md. For multi-node files, select --node ID --identity ID per BOP/evidence/DID operation (watch: --node only). Include the matching top-level credentialRef label alongside BOP/evidence credentials. No automatic secret lookup or default profile.',
+  execution: {
+    bop: 'execute {credentials,planFile,password,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets',
+    evidence: 'execute {credentials,planFile,file,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets',
+    did: 'execute {planFile,password,confirmation:{confirmed:true,planDigest}} --config FILE --allow-agent-secrets',
+    plans: 'prepare --output NEW_PLAN_FILE saves a nonsecret plan. Use the returned confirmationDigest as confirmation.planDigest.'
+  },
+  remoteExecution: 'BOP, evidence and DID execute require per-operation chat approval conveyed honestly by the host. The flag and digest cannot prove human authorization. Fixed checked journals prevent automatic replay. Enhanced BOP writes remain unavailable.'
 };
 
 function rejectSecrets(value: unknown): void {
@@ -63,8 +84,36 @@ const credentialsSchema = z.object({ apiKey: z.string().min(1), apiSecret: z.str
 const confirmationSchema = z.object({ confirmed: z.literal(true), planDigest: z.string().regex(/^[a-f0-9]{64}$/u) }).strict();
 const executionSchemas = {
   bop: z.object({ credentials: credentialsSchema, planFile: z.string().min(1), password: z.string().min(1), confirmation: confirmationSchema }).strict(),
-  evidence: z.object({ credentials: credentialsSchema.required(), planFile: z.string().min(1), file: z.string().min(1), confirmation: confirmationSchema }).strict()
+  evidence: z.object({ credentials: credentialsSchema.required(), planFile: z.string().min(1), file: z.string().min(1), confirmation: confirmationSchema }).strict(),
+  did: z.object({ planFile: z.string().min(1), password: z.string().min(1), confirmation: confirmationSchema }).strict()
 };
+
+const didWritePlanSchema = z.object({
+  operationId: z.string().uuid(),
+  publicKey: z.string().min(1),
+  address: z.string().min(1),
+  deployment: z.object({
+    network: z.string().min(1),
+    platformUrl: z.string().min(1),
+    credentialUrl: z.string().min(1),
+    revocationUrl: z.string().min(1).optional(),
+    routeMode: z.enum(['standard', 'issuer-portal'])
+  }).strict(),
+  request: z.record(z.string(), z.unknown())
+}).strict();
+
+type DidWritePlan = z.infer<typeof didWritePlanSchema>;
+
+function didPlanDigest(plan: DidWritePlan): string {
+  return createHash('sha256').update(stringify(plan)).digest('hex');
+}
+
+function keyAlgorithm(publicKey: string): 'ED25519' | 'SM2' {
+  const type = encryption.getCryptoTypeFromPubKey(publicKey);
+  if (type === encryption.CRYPTO_ED25519) return 'ED25519';
+  if (type === encryption.CRYPTO_SM2) return 'SM2';
+  throw new ToolError('PUBLIC_KEY', 'Unsupported Astron public key algorithm.');
+}
 
 function scopedDigest(deployment: Deployment, digest: string): string {
   if (!deployment.identity) return digest;
@@ -76,6 +125,29 @@ function bindProfile(deployment: Deployment, group: string, command: string, val
   if (!deployment.node || command === 'watch') return;
   const { identity } = deployment;
   if (!identity) throw new ToolError('IDENTITY_REQUIRED', 'Select --identity on this node with config list.', 'needs_input');
+  if (group === 'did') {
+    if (command === 'verify' || command === 'verify-presentation' || command === 'verify-disclosure') {
+      assert(identity.role === 'verifier', 'PROFILE_ROLE', 'Selected identity does not belong to the DID verifier role.');
+      return;
+    }
+    if (command === 'read') {
+      const expectedRole = typeof value.query === 'string' && value.query.startsWith('issuer-') ? 'issuer' : typeof value.query === 'string' && value.query.startsWith('holder-') ? 'holder' : undefined;
+      assert(expectedRole ? identity.role === expectedRole : identity.role === 'holder' || identity.role === 'issuer', 'PROFILE_ROLE', 'Selected identity does not match this DID read role.');
+    } else if (command === 'prepare') {
+      const expectedRole = value.action === 'holder-apply' ? 'holder' : typeof value.action === 'string' && value.action.startsWith('issuer-') ? 'issuer' : undefined;
+      assert(expectedRole ? identity.role === expectedRole : identity.role === 'holder' || identity.role === 'issuer', 'PROFILE_ROLE', 'Selected identity does not match this DID write role.');
+    } else if (command === 'execute') {
+      assert(identity.role === 'holder' || identity.role === 'issuer', 'PROFILE_ROLE', 'Selected identity does not belong to a DID signing role.');
+    } else {
+      throw new ToolError('PROFILE_ROLE', 'Selected identity does not belong to this platform.');
+    }
+    if (!identity.publicKey) throw new ToolError('PUBLIC_KEY', 'Configure the publicKey for the selected Keystore identity.', 'needs_input');
+    if (command !== 'execute') {
+      assert(value.publicKey === undefined || value.publicKey === identity.publicKey, 'IDENTITY_MISMATCH', 'Public key differs from the selected identity.');
+      value.publicKey = identity.publicKey;
+    }
+    return;
+  }
   assert('credentialRef' in identity && identity.role === (group === 'bop' ? 'developer' : 'evidence'), 'PROFILE_ROLE', 'Selected identity does not belong to this platform.');
   if (!(group === 'evidence' && command === 'prepare')) {
     if (value.credentialRef === undefined) throw new ToolError('CREDENTIAL_REF', 'Include the selected credentialRef label alongside credentials.', 'needs_input');
@@ -129,6 +201,302 @@ async function executeCommand(group: 'bop' | 'evidence', value: Record<string, u
     const result = failure(error);
     return { ...result, error: result.error ? { code: result.error.code, message: String(redact(result.error.message, secrets)) } : undefined };
   } finally { evidence?.clearSession(); }
+}
+
+function toSafeJsonNumbers(value: unknown): unknown {
+  if (typeof value === 'bigint') {
+    assert(value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER), 'INPUT', 'Numeric value exceeds safe integer range.');
+    return Number(value);
+  }
+  if (Array.isArray(value)) return value.map(toSafeJsonNumbers);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, toSafeJsonNumbers(v)]));
+  }
+  return value;
+}
+
+async function didRead(value: Record<string, unknown>, deployment: Deployment): Promise<Result> {
+  const password = value.password;
+  if (typeof password !== 'string' || password.length === 0) {
+    return { status: 'failed', error: { code: 'CREDENTIAL', message: 'DID read requires a Keystore password.' } };
+  }
+  const secrets = [password];
+  try {
+    const publicKey = text(value.publicKey, 'publicKey');
+    const queryInput = { ...value };
+    delete queryInput.publicKey;
+    delete queryInput.password;
+    rejectSecrets(queryInput);
+    const normalizedQuery = toSafeJsonNumbers(queryInput);
+    const identity = publicIdentity(publicKey);
+    const algorithm = keyAlgorithm(publicKey);
+    const loaded = await new KeystoreFiles().load(publicKey);
+    const signer = createDidKeystoreSigner({
+      keystore: loaded.keystore,
+      password,
+      publicKey,
+      address: identity.address,
+      algorithm,
+      reviewLogin: () => true
+    });
+    const result = await new DidReads(deployment.config, createNativeDidSdk()).query(normalizedQuery, signer);
+    return { ...result, data: redact(result.data, secrets), error: result.error ? { ...result.error, message: String(redact(result.error.message, secrets)) } : undefined };
+  } catch (error) {
+    const result = failure(error);
+    return { ...result, error: result.error ? { code: result.error.code, message: String(redact(result.error.message, secrets)) } : undefined };
+  }
+}
+
+async function didPrepare(value: Record<string, unknown>, deployment: Deployment, outputPath?: string): Promise<Result> {
+  const did = deployment.config.did;
+  assert(did, 'CONFIG', 'A confirmed international DID deployment is required.');
+  const publicKey = text(value.publicKey, 'publicKey');
+  const identity = publicIdentity(publicKey);
+  keyAlgorithm(publicKey);
+  const actionInput = { ...value };
+  delete actionInput.publicKey;
+  const action = parseDidWriteAction(toSafeJsonNumbers(actionInput));
+  const operationId = action.operationId ?? randomUUID();
+  const plan: DidWritePlan = {
+    operationId,
+    publicKey,
+    address: identity.address,
+    deployment: {
+      network: deployment.config.network.name,
+      platformUrl: did.platformUrl,
+      credentialUrl: did.credentialUrl,
+      ...(did.revocationUrl ? { revocationUrl: did.revocationUrl } : {}),
+      routeMode: did.routeMode
+    },
+    request: { ...action, operationId }
+  };
+  if (outputPath) await writeFile(outputPath, stringify(plan), { flag: 'wx', mode: 0o600 });
+  return {
+    status: 'needs_confirmation',
+    data: { ...plan, confirmationDigest: scopedDigest(deployment, didPlanDigest(plan)) },
+    operationId,
+    nextAction: 'Review target, identity, action and payload consequences. Obtain explicit per-operation chat approval before did execute. No submission was made.'
+  };
+}
+
+async function didExecute(value: Record<string, unknown>, deployment: Deployment): Promise<Result> {
+  const parsed = executionSchemas.did.safeParse(value);
+  if (!parsed.success) return { status: 'failed', error: { code: 'CONFIRMATION_INPUT', message: 'DID execution requires planFile, password, and confirmation with confirmed:true and planDigest.' } };
+  const request = parsed.data;
+  const secrets = [request.password];
+  try {
+    const rawPlan = toSafeJsonNumbers(json.parse(await readFile(request.planFile, 'utf8')));
+    rejectSecrets(rawPlan);
+    const parsedPlan = didWritePlanSchema.safeParse(rawPlan);
+    assert(parsedPlan.success, 'PLAN', 'Invalid DID write plan.');
+    const plan = parsedPlan.data;
+    const action = parseDidWriteAction(plan.request);
+    const identity = publicIdentity(plan.publicKey);
+    const algorithm = keyAlgorithm(plan.publicKey);
+    assert(plan.address === identity.address && action.operationId === plan.operationId, 'PLAN', 'DID write plan identity or operationId is inconsistent.');
+    const did = deployment.config.did;
+    assert(did, 'CONFIG', 'A confirmed international DID deployment is required.');
+    assert(
+      plan.deployment.network === deployment.config.network.name &&
+      plan.deployment.platformUrl === did.platformUrl &&
+      plan.deployment.credentialUrl === did.credentialUrl &&
+      (plan.deployment.revocationUrl ?? undefined) === did.revocationUrl &&
+      plan.deployment.routeMode === did.routeMode,
+      'CONFIRMATION_MISMATCH',
+      'Deployment configuration differs from the reviewed DID plan. Obtain new per-operation approval.'
+    );
+    if (deployment.identity) {
+      const expectedRole = action.action === 'holder-apply' ? 'holder' : 'issuer';
+      assert(deployment.identity.role === expectedRole, 'PROFILE_ROLE', 'Selected identity role does not match the DID plan action.');
+      assert(plan.publicKey === deployment.identity.publicKey && plan.address === deployment.identity.bid, 'IDENTITY_MISMATCH', 'Plan does not match the selected identity.');
+    }
+    assert(scopedDigest(deployment, didPlanDigest(plan)) === request.confirmation.planDigest, 'CONFIRMATION_MISMATCH', 'Plan or profile differs from the reviewed plan. Obtain new per-operation approval.');
+    const loaded = await new KeystoreFiles().load(plan.publicKey);
+    const signer = createDidWriteKeystoreSigner({
+      keystore: loaded.keystore,
+      password: request.password,
+      publicKey: plan.publicKey,
+      address: identity.address,
+      algorithm,
+      reviewLogin: () => true,
+      confirmSubmit: () => true
+    });
+    const result = await new DidWrites(deployment.config, createNativeDidSdk()).execute(action, signer);
+    return { ...result, data: redact(result.data, secrets), error: result.error ? { ...result.error, message: String(redact(result.error.message, secrets)) } : undefined };
+  } catch (error) {
+    const result = failure(error);
+    return { ...result, error: result.error ? { code: result.error.code, message: String(redact(result.error.message, secrets)) } : undefined };
+  }
+}
+
+async function readDidPayload(value: Record<string, unknown>, field: 'credential' | 'presentation'): Promise<string> {
+  const hasFile = value.file !== undefined;
+  const hasInline = value[field] !== undefined;
+  assert(hasFile !== hasInline, 'INPUT', `Provide exactly one of file or ${field}.`);
+  return hasFile ? await readFile(text(value.file, 'file'), 'utf8') : text(value[field], field);
+}
+
+async function consumePresentationNonce(nonce: string): Promise<boolean> {
+  const dir = await localRecordDirectory('did');
+  const digest = createHash('sha256').update(nonce, 'utf8').digest('hex');
+  const file = join(dir, `vp-nonce-${digest}.json`);
+  try {
+    const handle = await open(file, 'wx', 0o600);
+    try {
+      await handle.writeFile(stringify({ consumedAt: new Date().toISOString() }), 'utf8');
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+async function didVerifyCommand(command: string, value: Record<string, unknown>, deployment: Deployment | undefined, allowAgentSecrets: boolean): Promise<Result> {
+  value = object(toSafeJsonNumbers(value));
+  const secrets: string[] = [];
+  try {
+    if (command === 'verify') {
+      const allowed = ['file', 'credential', 'issuerPublicKeys', 'issuerDocument', 'contracts', 'credentials', 'now'];
+      assert(Object.keys(value).every((key) => allowed.includes(key)), 'INPUT', 'Unsupported DID verify input field.');
+      let bop: Bop | undefined;
+      if (value.credentials !== undefined) {
+        assert(allowAgentSecrets, 'AGENT_SECRET_CONSENT', 'BOP credentials for DID verification require explicit --allow-agent-secrets consent.');
+        const parsedCredentials = credentialsSchema.safeParse(value.credentials);
+        if (!parsedCredentials.success) return { status: 'failed', error: { code: 'CREDENTIAL', message: 'Expected credentials with apiKey and optional apiSecret only.' } };
+        secrets.push(parsedCredentials.data.apiKey);
+        if (parsedCredentials.data.apiSecret) secrets.push(parsedCredentials.data.apiSecret);
+        assert(deployment?.config.bop, 'CONFIG_REQUIRED', 'BOP credentials verification requires --config with a confirmed bop endpoint.');
+        bop = new Bop(deployment.config, parsedCredentials.data);
+      }
+      const nonsecret = { ...value };
+      delete nonsecret.credentials;
+      rejectSecrets(nonsecret);
+      const credential = await readDidPayload(nonsecret, 'credential');
+      let issuerPublicKeys: string[] | undefined;
+      if (nonsecret.issuerPublicKeys !== undefined) {
+        assert(Array.isArray(nonsecret.issuerPublicKeys) && nonsecret.issuerPublicKeys.every((item) => typeof item === 'string'), 'INPUT', 'issuerPublicKeys must be an array of strings.');
+        issuerPublicKeys = nonsecret.issuerPublicKeys;
+      }
+      let contracts: { iam?: string; tds?: string; ddo?: string } | undefined;
+      if (nonsecret.contracts !== undefined) {
+        const parsedContracts = z.object({ iam: z.string().min(1).optional(), tds: z.string().min(1).optional(), ddo: z.string().min(1).optional() }).strict().safeParse(nonsecret.contracts);
+        assert(parsedContracts.success, 'INPUT', 'Invalid contracts override.');
+        contracts = parsedContracts.data;
+      }
+      let now: Date | undefined;
+      if (nonsecret.now !== undefined) {
+        now = new Date(text(nonsecret.now, 'now'));
+        assert(!Number.isNaN(now.getTime()), 'INPUT', 'now must be a valid ISO timestamp.');
+      }
+      const issuerDocumentReader = nonsecret.issuerDocument !== undefined
+        ? { get: async () => nonsecret.issuerDocument as IssuerDidDocument }
+        : bop ? createBopIssuerDocumentReader(bop, contracts?.ddo) : undefined;
+      const metadataReader = bop ? createBopChainMetadataReader(bop) : undefined;
+      const result = await verifyDidCredential({
+        credential,
+        revocationUrl: deployment?.config.did?.revocationUrl,
+        issuerPublicKeys,
+        issuerDocumentReader,
+        metadataReader,
+        contracts: contracts ? { iam: contracts.iam, tds: contracts.tds } : undefined,
+        now
+      });
+      return { ...result, data: redact(result.data, secrets), error: result.error ? { ...result.error, message: String(redact(result.error.message, secrets)) } : undefined };
+    }
+    if (command === 'verify-presentation') {
+      const allowed = ['file', 'presentation', 'expectedChallenge', 'expectedDomain', 'holderPublicKey', 'expectedCredentialIds', 'now', 'maxClockSkewMs'];
+      assert(Object.keys(value).every((key) => allowed.includes(key)), 'INPUT', 'Unsupported DID verify-presentation input field.');
+      const presentation = await readDidPayload(value, 'presentation');
+      let expectedCredentialIds: string[] | undefined;
+      if (value.expectedCredentialIds !== undefined) {
+        assert(Array.isArray(value.expectedCredentialIds) && value.expectedCredentialIds.every((item) => typeof item === 'string'), 'INPUT', 'expectedCredentialIds must be an array of strings.');
+        expectedCredentialIds = value.expectedCredentialIds;
+      }
+      let now: Date | undefined;
+      if (value.now !== undefined) {
+        now = new Date(text(value.now, 'now'));
+        assert(!Number.isNaN(now.getTime()), 'INPUT', 'now must be a valid ISO timestamp.');
+      }
+      let maxClockSkewMs: number | undefined;
+      if (value.maxClockSkewMs !== undefined) {
+        assert(typeof value.maxClockSkewMs === 'number' && Number.isFinite(value.maxClockSkewMs) && value.maxClockSkewMs >= 0, 'INPUT', 'maxClockSkewMs must be a non-negative number.');
+        maxClockSkewMs = value.maxClockSkewMs;
+      }
+      return await verifyHolderPresentation({
+        presentation,
+        expectedChallenge: text(value.expectedChallenge, 'expectedChallenge'),
+        expectedDomain: text(value.expectedDomain, 'expectedDomain'),
+        holderPublicKey: text(value.holderPublicKey, 'holderPublicKey'),
+        expectedCredentialIds,
+        consumeNonce: consumePresentationNonce,
+        now,
+        maxClockSkewMs
+      });
+    }
+    assert(command === 'verify-disclosure', 'COMMAND', 'Unknown DID verification command.');
+    const allowed = ['file', 'credential', 'issuerPublicKey'];
+    assert(Object.keys(value).every((key) => allowed.includes(key)), 'INPUT', 'Unsupported DID verify-disclosure input field.');
+    const credential = await readDidPayload(value, 'credential');
+    return verifySelectiveDisclosureCredential({
+      credential,
+      issuerPublicKey: text(value.issuerPublicKey, 'issuerPublicKey')
+    });
+  } catch (error) {
+    const result = failure(error);
+    return { ...result, error: result.error ? { code: result.error.code, message: String(redact(result.error.message, secrets)) } : undefined };
+  }
+}
+
+async function localImport(file: string, publicKey: string): Promise<Result> {
+  let identity;
+  try { identity = publicIdentity(publicKey); }
+  catch { return failure(new ToolError('INPUT', 'The expected public key is invalid.')); }
+  if (!process.stderr.isTTY || !process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') return failure(new ToolError('LOCAL_CONSOLE', 'Run import-file in your own interactive terminal.'));
+  const tty = process.stdin;
+  const cancel = () => new ToolError('LOCAL_CONSOLE', 'Import cancelled or passwords invalid.');
+  let first: string | undefined;
+  let line = '';
+  let pendingLf = false;
+  const readPassword = (prompt: string): Promise<string> => new Promise((resolve, reject) => {
+    const onData = (chunk: Buffer | string) => {
+      for (const ch of String(chunk)) {
+        const code = ch.charCodeAt(0);
+        if (code === 10 && pendingLf) { pendingLf = false; continue; }
+        if (code === 13 || code === 10) {
+          pendingLf = code === 13;
+          tty.off('data', onData);
+          const value = line;
+          line = '';
+          resolve(value);
+          return;
+        }
+        if (code === 3) { tty.off('data', onData); reject(cancel()); return; }
+        if (code === 8 || code === 127) line = Array.from(line).slice(0, -1).join('');
+        else if (code < 32 || line.length + ch.length > 256) { tty.off('data', onData); reject(cancel()); return; }
+        else line += ch;
+      }
+    };
+    console.error(prompt);
+    tty.on('data', onData);
+  });
+  try {
+    tty.setRawMode(true);
+    if (!tty.isRaw) throw cancel();
+    tty.setEncoding('utf8');
+    first = await readPassword('Import for ' + identity.address + '. New password (12-256 characters, hidden):');
+    if (first.length < 12) throw cancel();
+    const second = await readPassword('Repeat password:');
+    if (second !== first) throw cancel();
+    return { status: 'ok', data: await new KeystoreFiles().importFile(file, publicKey, first) };
+  } catch (error) {
+    return failure(error);
+  } finally {
+    try { tty.setRawMode(false); } catch { /* restore is best effort */ }
+    try { tty.pause(); } catch { /* restore is best effort */ }
+  }
 }
 
 const keystoreSchemas = {
@@ -264,32 +632,50 @@ export async function main(args: string[]): Promise<Result> {
   if (parsed.values.help || !group || group === 'help') return { status: 'ok', data: help };
   for (const name of ['config', 'node', 'identity']) assert(parsed.tokens.filter((token) => token.kind === 'option' && token.name === name).length <= 1, 'CONFIG', 'Specify each configuration selector only once.');
   const { config, node, identity } = parsed.values;
+  if (group === 'keystore' && command === 'import-file') {
+    try {
+      assert(args.length === 4 && args[2] === '--input' && args[3] !== '-', 'INPUT', 'Use only --input with a local request file.');
+      assert(typeof parsed.values.input === 'string' && parsed.values.input.length > 0, 'INPUT', 'Provide a local request file with --input.');
+      let raw: string;
+      try { raw = await readFile(parsed.values.input, 'utf8'); }
+      catch { throw new ToolError('INPUT', 'The local request file could not be read.'); }
+      let decoded: unknown;
+      try { decoded = JSON.parse(raw.replace(/^﻿/u, '')) as unknown; }
+      catch { throw new ToolError('INPUT', 'The local request file is not valid JSON.'); }
+      const request = z.object({ file: z.string().min(1), publicKey: z.string().min(1) }).strict().safeParse(decoded);
+      assert(request.success, 'INPUT', 'Expected file and publicKey only.');
+      return localImport(request.data.file, request.data.publicKey);
+    } catch (error) { return failure(error); }
+  }
   const probe = group === 'bop' && command === 'probe';
   if (probe) assert(config === undefined && parsed.values.output === undefined, 'CONFIG', 'Testnet probe does not read or save a deployment.');
-  const remoteRead = (group === 'bop' && ['read', 'account', 'contract-call', 'contract-receipt', 'prepare', 'local-status'].includes(command ?? '')) || (group === 'evidence' && command === 'read');
+  const didVerify = group === 'did' && ['verify', 'verify-presentation', 'verify-disclosure'].includes(command ?? '');
+  const remoteRead = (group === 'bop' && ['read', 'account', 'contract-call', 'contract-receipt', 'prepare', 'local-status'].includes(command ?? '')) || (group === 'evidence' && command === 'read') || (group === 'did' && command === 'read');
   const keystoreSecret = group === 'keystore' && ['create', 'import', 'rekey'].includes(command ?? '');
-  const remoteExecute = (group === 'bop' || group === 'evidence') && command === 'execute';
+  const remoteExecute = (group === 'bop' || group === 'evidence' || group === 'did') && command === 'execute';
   const watch = group === 'bop' && command === 'watch';
-  const useProfile = remoteRead || remoteExecute || (group === 'evidence' && command === 'prepare') || (group === 'config' && command === 'check');
+  const useProfile = remoteRead || remoteExecute || ((group === 'evidence' || group === 'did') && command === 'prepare') || (group === 'config' && command === 'check') || (didVerify && config !== undefined);
   assert((node === undefined || useProfile || watch) && (identity === undefined || useProfile), 'PROFILE_SCOPE', 'Profile selectors are not supported for this command.');
   const secretCommand = probe || remoteRead || keystoreSecret || remoteExecute;
-  assert(!parsed.values['allow-agent-secrets'] || secretCommand, 'SECRET_SCOPE', 'Agent secret consent is supported only for selected BOP/evidence and Keystore commands.');
+  const optionalSecretCommand = group === 'did' && command === 'verify';
+  assert(!parsed.values['allow-agent-secrets'] || secretCommand || optionalSecretCommand, 'SECRET_SCOPE', 'Agent secret consent is supported only for selected BOP/evidence/DID and Keystore commands.');
   if (secretCommand) assert(parsed.values['allow-agent-secrets'], 'AGENT_SECRET_CONSENT', 'This command requires explicit --allow-agent-secrets consent. Input may be visible to the agent; it is not a trusted secret-isolated terminal.');
   const deployment = useProfile || watch ? await loadDeployment(config, node, identity) : undefined;
-  const value = await input(parsed.values.input, secretCommand);
+  const allowSecrets = secretCommand || (optionalSecretCommand && Boolean(parsed.values['allow-agent-secrets']));
+  const value = await input(parsed.values.input, allowSecrets);
   if (group === 'config' && command === 'list') return { status: 'ok', data: await listProfiles(config) };
   if (group === 'config' && command === 'check' && deployment) {
     const selected = deployment.identity;
     return { status: 'ok', data: { valid: true, networkConnected: false, ...(deployment.node ? {
       node: deployment.node, environment: deployment.environment, network: deployment.config.network, identity: selected,
-      ...(selected ? { remoteCliEnabled: 'credentialRef' in selected } : {})
+      ...(selected ? { remoteCliEnabled: true } : {})
     } : {}) } };
   }
   if (deployment) bindProfile(deployment, group, command!, value);
   if (group === 'keystore') return keystoreCommand(command ?? '', value);
-  if (remoteExecute) return executeCommand(group as 'bop' | 'evidence', value, deployment!);
+  if (remoteExecute) return group === 'did' ? didExecute(value, deployment!) : executeCommand(group as 'bop' | 'evidence', value, deployment!);
   if (probe || remoteRead) {
-    const result = group === 'bop' ? await bopRead(command!, value, deployment) : await evidenceRead(value, deployment!.config);
+    const result = group === 'bop' ? await bopRead(command!, value, deployment) : group === 'did' ? await didRead(value, deployment!) : await evidenceRead(value, deployment!.config);
     if (group === 'bop' && command === 'prepare' && parsed.values.output && result.status === 'needs_confirmation') {
       const { confirmationDigest: _digest, ...plan } = object(result.data);
       await writeFile(parsed.values.output, stringify(plan), { flag: 'wx', mode: 0o600 });
@@ -350,7 +736,31 @@ export async function main(args: string[]): Promise<Result> {
     assert(Object.keys(value).length === 2, 'INPUT', 'Signature checking accepts only a local file path and public key.');
     return checkCredentialSignatureFile(text(value.file, 'file'), text(value.publicKey, 'publicKey'));
   }
-  else if (group === 'did' && command === 'status') data = { implemented: false, readAdapterImplemented: true, offlineInspectionImplemented: true, offlineSignatureImplemented: true, remoteCliEnabled: false, queries: Object.keys(didReadPaths), routeModes: ['standard', 'issuer-portal'], verification: 'Mock HTTP and isolated strict public-parser type adapter with synthetic identities; no live deployment validation', guidance: 'references/did.md', blockers: ['Published SDK license, dependency engine review and production dependency integration', 'Explicit-consent DID credential CLI integration; human authorization for writes', 'DID write payload/transaction association and final-state verification', 'Complete credential verification against international DDO/TDS/IAM and revocation services'] };
+  else if (group === 'did' && command === 'prepare') return didPrepare(value, deployment!, parsed.values.output);
+  else if (group === 'did' && command === 'local-status') {
+    assert(Object.keys(value).length === 1, 'INPUT', 'Local DID operation inspection accepts only an operationId.');
+    data = await readDidWriteRecord(text(value.operationId, 'operationId'));
+  }
+  else if (didVerify) return didVerifyCommand(command!, value, deployment, Boolean(parsed.values['allow-agent-secrets']));
+  else if (group === 'did' && command === 'status') data = {
+    implemented: true,
+    readAdapterImplemented: true,
+    writeAdapterImplemented: true,
+    verificationImplemented: true,
+    offlineInspectionImplemented: true,
+    offlineSignatureImplemented: true,
+    remoteCliEnabled: true,
+    queries: Object.keys(didReadPaths),
+    writeActions: ['holder-apply', 'issuer-create-template', 'issuer-issue', 'issuer-reject', 'issuer-revoke'],
+    routeModes: ['standard', 'issuer-portal'],
+    verification: 'Native zero-dependency DID/VC adapter verified with mock HTTP, synthetic identity tests, and end-to-end live international issuer-portal deployment (reads, writes, one-time download, selective disclosure, holder presentation, and full BOP-backed VC + revocation verification)',
+    guidance: 'references/did.md',
+    limitations: [
+      'Remote DID commands with Keystore passwords or BOP credentials require --allow-agent-secrets consent; model-visible input is not a secret-isolated terminal',
+      'DID writes require per-operation prepare/execute confirmation; confirmation flags and digests do not prove human authorization',
+      'Other international deployments, standard route mode, and custom template schemas still require per-deployment verification using user-supplied endpoints and approved credentials'
+    ]
+  };
   else throw new ToolError('COMMAND', 'Unknown command. Use --help for implemented commands.');
   return { status: 'ok', data };
 }

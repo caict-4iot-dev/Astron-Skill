@@ -64,14 +64,14 @@ async function fixture(t, data = book) {
   return { run, file, planFile, calls };
 }
 
-test('public example lists all roles offline; DID profiles cannot enable remote access', async () => {
+test('public example lists all roles offline; DID profiles enable remote CLI and reject unknown actions', async () => {
   const path = new URL('../references/profiles.example.json', import.meta.url);
   const args = ['--config', fileURLToPath(path)];
   const result = await main(['config', 'list', ...args]);
   assert.deepEqual(new Set(result.data.nodes.flatMap((n) => n.identities.map((i) => i.role))), new Set(['developer', 'evidence', 'issuer', 'holder', 'verifier']));
   assert.equal(result.data.networkConnected, false);
   const selected = await main(['config', 'check', ...args, '--node', 'demo-test', '--identity', 'issuer-a']);
-  assert.equal(selected.data.remoteCliEnabled, false);
+  assert.equal(selected.data.remoteCliEnabled, true);
   assert.equal(selected.data.networkConnected, false);
   await assert.rejects(main(['did', 'issue', ...args, '--node', 'demo-test', '--identity', 'issuer-a']));
 });

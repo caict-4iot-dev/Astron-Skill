@@ -1,6 +1,7 @@
 param(
   [ValidateSet('create', 'check')][string]$Action,
-  [string]$Path
+  [string]$Path,
+  [switch]$SourceFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,13 +31,27 @@ try {
   $attributes = [System.IO.File]::GetAttributes($Path)
   if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'link' }
   $isDirectory = $attributes -band [System.IO.FileAttributes]::Directory
+  if ($Action -eq 'create' -and -not $isDirectory) {
+    $security = [System.IO.File]::GetAccessControl($Path)
+    $security.SetOwner($current)
+    $security.SetAccessRuleProtection($true, $false)
+    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+      $current,
+      [System.Security.AccessControl.FileSystemRights]::FullControl,
+      [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $security.ResetAccessRule($rule)
+    [System.IO.File]::SetAccessControl($Path, $security)
+  }
   $acl = if ($isDirectory) { [System.IO.Directory]::GetAccessControl($Path) } else { [System.IO.File]::GetAccessControl($Path) }
   if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $current.Value) { throw 'owner' }
   if ($isDirectory -and -not $acl.AreAccessRulesProtected) { throw 'inheritance' }
   $fullControl = $false
   foreach ($entry in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
     if ($entry.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
-      if ($entry.IdentityReference.Value -notin $allowed) { throw 'principal' }
+      if ($entry.IdentityReference.Value -notin $allowed) {
+        if (-not $SourceFile -or $isDirectory -or (($entry.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write) -ne 0) -or (($entry.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Delete) -ne 0)) { throw 'principal' }
+      }
       if ($entry.IdentityReference.Value -eq $current.Value -and
           -not ($entry.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -and
           ($entry.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl) {

@@ -1,6 +1,6 @@
 # 分布式数字身份服务平台
 
-更新：2026-10-23。依据 S05、S06、S10。以下是公开产品与 SDK 用法层的流程说明，不包含 SDK 内部实现、源码或部署中的固定合约值。离线结构检查和对所给公钥的原始字节验签已开放 CLI；只读适配已做本地验证，尚未开放 DID 远程 CLI。
+更新：2026-12-21。依据 S05、S06、S10 及内置原生适配器的国际主网实测契约。以下是公开产品与 SDK 用法层的流程说明，不包含 SDK 内部实现、源码或部署中的固定合约值。离线检查、完整/持有证明/选择性披露核验，以及基于内置原生适配器的 DID 远程只读与受控写入 CLI 已开放。
 
 ## 角色
 
@@ -10,11 +10,11 @@
 | 发证方 | 创建模板、等待审核；查询申请、核对内容、签发或拒绝；必要时吊销 | templateBid 不代表模板获批，签发提交不等于最终生效，拒绝不等于吊销 |
 | 验证方 | 检查格式、签名、发证方信任、有效期与吊销 | 任一远程检查缺失/失败时为无法完成核验，不应直接说造假或已吊销 |
 
-发证方具备私钥是签名条件，不代表服务端已经授予其发证角色或所有模板权限。用户可以明确允许智能体读取任务所需秘密，但这不等于写入授权；DID 远程秘密入口仍未开放，不另写脚本绕过。
+发证方具备私钥是签名条件，不代表服务端已经授予其发证角色或所有模板权限。用户可以明确允许智能体读取任务所需秘密（`--allow-agent-secrets`），但这不等于写入授权；写入仍必须经过 `did prepare` -> 展示摘要与后果 -> 用户逐笔确认 -> `did execute`。
 
 ## 接入需要什么
 
-目标国际部署的平台/钱包服务地址、凭证服务或门户网关地址、普通/门户路由形态、吊销服务和协议版本。核验依赖的 DDO/TDS/IAM 合约须对应同一国际网络，不硬编码样例值。不要求用户提供国内链或普通直连链入口。
+确认目标国际部署的平台/钱包服务地址、凭证服务或门户网关地址、普通/门户路由形态和协议版本。内部 11 类只读查询可省略 revocationUrl；部署方确认吊销与凭证服务共用基址后，可显式填写相同地址。地址配置不证明凭证未被吊销。核验依赖的 DDO/TDS/IAM 合约须对应同一国际网络，不硬编码样例值。不要求用户提供国内链或普通直连链入口。
 
 公开钱包客户端插件 SDK、发证/校验 SDK 与 TypeScript SDK 是不同接入面。浏览器钱包授权不等于 Node 本机已具备同样插件能力。接口、签名字节、VC 格式和服务端角色以对应公开手册及匹配部署核实。
 
@@ -56,7 +56,7 @@ payload 须声明 `VerifiableCredential`。选择性披露、带 parseType 的�
 
 ## 已验证的只读适配
 
-内部 `DidReads` 接受固定查询，不接受通用 post、用户传入会话、路由或写入方法。当前查询名及参数如下；这些不是已经开放的 CLI 子命令。
+`DidReads`（已通过 `did read` CLI 开放）接受固定查询，不接受通用 post、用户传入会话、路由或写入方法。当前支持的 11 类查询名及参数如下：
 
 | 查询 | 必填参数 | 可选参数 |
 | --- | --- | --- |
@@ -76,10 +76,24 @@ payload 须声明 `VerifiableCredential`。选择性披露、带 parseType 的�
 
 目标、顺序、HTTP 方法和认证头受限；关闭 SDK 自动重认证/请求重放，401 不自动再发。SDK 会话 Token 必须与本次认证响应一致；普通模式核对钱包 Token，门户模式核对门户 Token。查询结果的键和值过滤本次已知钱包/门户 Token 原文，不保证识别编码或改写后的秘密。查询成功或失败后停用内部 signer/fetcher并释放本模块的会话引用，不承诺外部 SDK 对象内存清零，不返回会话或原始异常。下载得到的凭证属于用户业务数据，不收入知识库；下载成功不表示已验签、确认信任/有效期/持有人或吊销状态。
 
-11 类查询和五条门户查询路由已用公开 SDK 1.0.0、合成 ED25519/SM2 身份和 mock HTTP 验证；没有连接真实平台。SDK 通过公开工厂注入，尚未加入本项目依赖：其许可未核清，传递 BOP 依赖仍有精确 Node 18.20.4 的 engines 声明。公开工厂不能直接赋值给最小适配接口；隔离适配已通过公开 parseBidId、parseApplyNo、parseCredentialId 转换品牌类型，并通过严格编译及集成测试，没有用强制类型转换掩盖。隔离验证不等于正式依赖接入或上游已承诺兼容，也不证明角色权限或所有响应字段语义。离线结构检查和验签不依赖该 SDK；原始字节与严格算法规则已另做公开 API 交叉测试，不包含 SDK 的宽松回退。
+离线检查、完整核验与远程只读/写入均由内置零外部 DID SDK 依赖的原生适配器实现，不捆绑公开 DID SDK 1.0.0（该包许可未核清，且传递 BOP 依赖声明精确 Node 18.20.4，与本项目 Node 22 冲突）。
 
-## 执行前关口
+## 实网联调确认的门户契约
 
-需要完成发布 SDK 的许可与 Node 兼容核实、已授权身份输入接入、写入的人类确认、平台待签内容解码和操作关联验证。平台给出 blob 不等于允许盲签；必须识别与确认的模板/申请/凭证一致，且不含账户权限修改。无法理解的待签交易停止，不以“发证功能需要”绕过。
+- **`issuer-portal` 申请与签发内容格式**：在 `issuer-portal` 路由模式下，`holder-apply` 的 `rawContent` 与 `issuer-issue` 的 `auditContent` 须为包含 `attributes` 数组的 JSON 对象（元素含 `format`、`label`、`type`、`value`、`key` 字段），否则服务端可能返回 `errorCode: 400000`。
+- **选择性披露凭证形态**：部分部署即使在申请或签发时设置 `isSel: 0`，仍可能签发 `sel-disclose-ED25519` 形态的凭证（`credentialSubject` 属性为 `{ hash, salt, value }` 承诺结构）。此类凭证须使用 `did verify-disclosure` 核验，与常规 `did verify` 保持独立，不得混用。
+- **一次性凭证下载**：`holder-download` 按 `credentialId`（非 `applyNo`）调用，且属于一次性下载接口；调用成功后须立即妥善保存返回的凭证正文，避免重复拉取失败。
+- **非盲签与权限边界**：平台给出待签内容不等于允许盲签；必须识别与已确认模板/申请/凭证一致，且不含账户权限修改。无法理解的待签交易停止，不以“发证功能需要”绕过。
 
-当前 `did status` 区分“内部只读适配已实现”和“远程 CLI 尚未开放”，并报告这些缺口。知识问答与公开接入指导可用；申请、模板创建、审核签发、拒绝、吊销和完整核验执行尚未实现，不把文档流程写成已完成能力。
+## 已开放的 DID 远程与核验命令
+
+- `did status`：报告当前 DID 能力、支持的 11 类只读查询、5 类写入动作（`holder-apply`、`issuer-create-template`、`issuer-issue`、`issuer-reject`、`issuer-revoke`）及已知限制。
+- `did read --config FILE --input INPUT --allow-agent-secrets`：使用本机加密 Keystore 登录并执行 11 类只读查询，自动按配置走 `standard` 或 `issuer-portal` 路由，输出脱敏并拒绝回显口令与会话 Token。
+- `did prepare --config FILE --input INPUT [--output NEW_PLAN_FILE]`：本地生成 5 类写入的计划与 `confirmationDigest`，不签名、不联网。
+- `did execute --config FILE --input INPUT --allow-agent-secrets`：校验 `planFile`、目标部署、角色/身份和 `confirmation:{confirmed:true,planDigest}`，签名提交前在本机安全目录排他落盘，不自动重放。`issuer-reject` 与 `issuer-revoke` 的空响应返回 `indeterminate`，需另查确认。
+- `did local-status --input '{"operationId":"..."}'`：查询本机 DID 写入记录。
+- `did verify --input INPUT [--config FILE] [--allow-agent-secrets]`：完整凭证核验；可配置吊销端点与 BOP DDO/TDS/IAM 读取，缺失任一检查项时 fail-closed（不返回误导性通过）。
+- `did verify-presentation --input INPUT`：持证方出示证明核验，含 challenge、domain、有效期与本机排他 nonce 防重放。
+- `did verify-disclosure --input INPUT`：选择性披露承诺与哈希签名核验。
+
+上述 11 类只读、5 类受控写入（申请、创建模板、签发、拒绝、吊销）、一次性下载、选择性披露核验、持证方出示证明核验，以及联动 BOP DDO/TDS/IAM 与实时吊销端点的完整 `did verify`（含已吊销与未吊销双路径），均已完成本机自动化/mock 测试及用户指定国际主网 `issuer-portal` 部署的端到端实测。接入其他国际部署时，仍须按具体部署核对模板字段、路由模式与自定义状态响应。

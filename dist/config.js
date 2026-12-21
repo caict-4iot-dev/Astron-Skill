@@ -29,7 +29,7 @@ export const configSchema = z.object({
         url: httpsUrl,
         contract: evidenceContractSchema
     }).strict().optional(),
-    did: z.object({ platformUrl: httpsUrl, credentialUrl: httpsUrl, revocationUrl: httpsUrl, routeMode: z.enum(['standard', 'issuer-portal']) }).strict().optional()
+    did: z.object({ platformUrl: httpsUrl, credentialUrl: httpsUrl, revocationUrl: httpsUrl.optional(), routeMode: z.enum(['standard', 'issuer-portal']) }).strict().optional()
 }).strict().refine((value) => value.bop || value.evidence || value.did, 'Configure at least one international platform: bop, evidence or did.');
 const label = z.string().regex(/^[\p{L}\p{N}_-]{1,40}$/u);
 const identity = z.object({ id: label, bid: z.string().min(1).optional(), publicKey: z.string().min(1).optional() });

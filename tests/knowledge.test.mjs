@@ -231,9 +231,10 @@ test('every public reference is indexed and local Markdown links resolve', async
 
 test('help discovers controlled execute commands within each command group', async () => {
   const result = await main(['--help']);
-  for (const group of ['bop', 'evidence']) {
+  for (const group of ['bop', 'evidence', 'did']) {
     assert.ok(result.data.commands[group].some((command) => command.startsWith('execute ') && command.includes('confirmation:') && command.includes('--allow-agent-secrets')));
   }
-  assert.ok(result.data.commands.bop.some((command) => command.startsWith('prepare ') && command.includes('--output')));
-  assert.ok(!result.data.commands.did.some((command) => /execute|apply|issue|revoke/u.test(command)));
+  for (const group of ['bop', 'did']) {
+    assert.ok(result.data.commands[group].some((command) => command.startsWith('prepare ') && command.includes('--output')));
+  }
 });

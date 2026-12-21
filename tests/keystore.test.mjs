@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import encryption from '@caict-bif/bif-encryption';
-import { createKeystore, importKeystore, rekeyKeystore, signKeystoreTransaction } from '../dist/keystore.js';
+import { createKeystore, importKeystore, rekeyKeystore, signKeystoreTransaction, signKeystoreDidChallenge } from '../dist/keystore.js';
 import { buildTransaction } from '../dist/transactions.js';
 import { verifySignature } from '../dist/offline.js';
 
@@ -117,4 +117,14 @@ test('identity and inspected transaction signing operate in a network-forbidden 
   assert.equal(child.stderr, '');
   assert.equal(JSON.parse(child.stdout).signed, true);
   assert.ok(!child.stdout.includes('SYNTHETIC_PASSWORD'));
+});
+test('keystore signs only complete DID login challenges', () => {
+  const key = encryption.generate();
+  const secret = 'SYNTHETIC_DID_PASSWORD';
+  const store = importKeystore(key.encPrivateKey, secret).keystore;
+  const challenge = '001122aabbcc';
+  const signature = signKeystoreDidChallenge(store, secret, key.encPublicKey, challenge);
+  assert.equal(encryption.verify(challenge, signature, key.encPublicKey), true);
+  for (const invalid of ['', '0', 'abc', 'not-hex', '0011\n']) assert.throws(() => signKeystoreDidChallenge(store, secret, key.encPublicKey, invalid), { code: 'KEYSTORE_CHALLENGE' });
+  assert.throws(() => signKeystoreDidChallenge(store, 'SYNTHETIC_WRONG_PASSWORD', key.encPublicKey, challenge), { code: 'KEYSTORE_UNLOCK' });
 });

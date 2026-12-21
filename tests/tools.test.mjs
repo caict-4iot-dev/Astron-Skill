@@ -324,10 +324,13 @@ test('CLI refuses secret JSON and does not echo it', async (t) => {
 });
 test('CLI does not expose missing signing capability as successful', async () => {
   const status = (await main(['did', 'status'])).data;
-  assert.equal(status.implemented, false);
+  assert.equal(status.implemented, true);
   assert.equal(status.readAdapterImplemented, true);
-  assert.equal(status.remoteCliEnabled, false);
+  assert.equal(status.writeAdapterImplemented, true);
+  assert.equal(status.verificationImplemented, true);
+  assert.equal(status.remoteCliEnabled, true);
   assert.equal(status.queries.length, 11);
+  assert.equal(status.writeActions.length, 5);
   assert.deepEqual(status.routeModes, ['standard', 'issuer-portal']);
   await assert.rejects(main(['bop', 'submitTransaction']), (error) => error.status === 'needs_input');
 });

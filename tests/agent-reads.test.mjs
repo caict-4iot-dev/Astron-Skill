@@ -62,11 +62,11 @@ test('BOP CLI credentials require explicit consent and cannot enable unrelated s
   await assert.rejects(main(['offline', 'amount', '--allow-agent-secrets', ...args]), { code: 'SECRET_SCOPE' });
 });
 
-test('status keeps DID unavailable and directs unsupported writes to approved execute', async () => {
+test('status reports DID remote CLI enabled and directs unsupported writes to approved execute', async () => {
   const status = await main(['did', 'status']);
-  assert.equal(status.data.remoteCliEnabled, false);
-  assert.ok(status.data.blockers.some((item) => item.includes('human authorization')));
-  assert.ok(!status.data.blockers.includes('Trusted terminal'));
+  assert.equal(status.data.implemented, true);
+  assert.equal(status.data.remoteCliEnabled, true);
+  assert.ok(status.data.limitations.some((item) => item.includes('human authorization')));
   for (const group of ['bop', 'evidence']) {
     await assert.rejects(main([group, 'submit']), (error) => {
       assert.equal(error.status, 'needs_input');
