@@ -7,7 +7,8 @@ function checkUrls(file, content) {
   for (const [text] of content.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`<>)]*/giu)) {
     const url = URL.parse(text);
     const citation = documentation && ['https://bop-docs.bitfactory.cn', 'https://www.npmjs.com'].includes(url?.origin);
-    assert.ok(url && !url.username && !url.password && (url.hostname.endsWith('.invalid') || citation), `Unexpected URL in ${file}`);
+    const repo = documentation && url?.origin === 'https://github.com' && (url.pathname === '/caict-4iot-dev/Astron-Skill' || url.pathname.startsWith('/caict-4iot-dev/Astron-Skill/'));
+    assert.ok(url && !url.username && !url.password && (url.hostname.endsWith('.invalid') || citation || repo), `Unexpected URL in ${file}`);
   }
 }
 

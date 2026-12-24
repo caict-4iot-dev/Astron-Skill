@@ -25,7 +25,7 @@ import { createKeystore, importKeystore } from './keystore.js';
 import { KeystoreFiles, localRecordDirectory } from './keystore-files.js';
 
 const help = {
-  version: '1.0.0',
+  version: '1.0.1',
   input: 'JSON via --input FILE, or --input - for stdin. Secrets are rejected by default. Selected BOP/evidence/DID commands and Keystore create/import/rekey require explicit --allow-agent-secrets consent; model-visible input is not a secret-isolated channel.',
   commands: {
     knowledge: ['search {query}', 'sources'],
